@@ -1,4 +1,4 @@
-name: Build pipa LXC kernel
+name: Build pipa LXC and KernelSU kernel
 
 on:
   workflow_dispatch:
@@ -19,6 +19,7 @@ jobs:
     env:
       SOURCE_SHA: bb13adcbeb4a93cedfaf25cce9089c56acdfedab
       CLANG_SHA: 9916fb51ccb914d62d35ad9a7b9b21d2ef046928
+      KSU_SHA: e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
     steps:
       - name: Install build dependencies
         run: |
@@ -37,6 +38,21 @@ jobs:
           printf '%s\n' '-gbb13adcbeb4a' > kernel/.scmversion
           toolchain/bin/clang --version | tee artifacts/compiler.txt
           printf 'source=https://github.com/beet-stuffs/kernel_xiaomi_sm8250\nsource_sha=%s\nclang_sha=%s\nclang_tree=clang-r563880c\n' "$SOURCE_SHA" "$CLANG_SHA" > artifacts/provenance.txt
+      - name: Integrate pinned KernelSU Next legacy
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init kernel/KernelSU-Next
+          git -C kernel/KernelSU-Next remote add origin https://github.com/KernelSU-Next/KernelSU-Next.git
+          git -C kernel/KernelSU-Next fetch --depth=1 origin "$KSU_SHA"
+          git -C kernel/KernelSU-Next checkout --detach FETCH_HEAD
+          test "$(git -C kernel/KernelSU-Next rev-parse HEAD)" = "$KSU_SHA"
+          ln -s ../KernelSU-Next/kernel kernel/drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> kernel/drivers/Makefile
+          printf '\nsource "drivers/kernelsu/Kconfig"\n' >> kernel/drivers/Kconfig
+          printf 'kernelsu_source=https://github.com/KernelSU-Next/KernelSU-Next\nkernelsu_sha=%s\nhook=syscall-table (legacy >=4.17)\n' "$KSU_SHA" >> artifacts/provenance.txt
+          curl -fL --retry 3 https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.4.2/KernelSU_Next_v3.4.2_33355-release.apk -o artifacts/KernelSU-Next-manager.apk
+          echo '774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58  artifacts/KernelSU-Next-manager.apk' | sha256sum -c -
       - name: Configure and build
         shell: bash
         run: |
@@ -52,10 +68,11 @@ jobs:
           for option in SYSVIPC POSIX_MQUEUE NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS CGROUPS CGROUP_DEVICE CGROUP_PIDS CGROUP_FREEZER CPUSETS CGROUP_CPUACCT CGROUP_SCHED FAIR_GROUP_SCHED CFS_BANDWIDTH MEMCG MEMCG_SWAP VETH BRIDGE BRIDGE_NETFILTER MACVLAN TUN UNIX INET PACKET NETFILTER NETFILTER_XTABLES NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_TARGET_MASQUERADE SECCOMP SECCOMP_FILTER CHECKPOINT_RESTORE FHANDLE DEVTMPFS TMPFS TMPFS_POSIX_ACL; do
             scripts/config --file out/.config --enable "$option"
           done
+          scripts/config --file out/.config --enable KSU --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_MANUAL_HOOK --disable KSU_KPROBES_HOOK
           make "${args[@]}" olddefconfig
           cp out/.config ../artifacts/lxc.config
           scripts/diffconfig ../artifacts/baseline.config out/.config > ../artifacts/config.diff
-          for option in MACH_XIAOMI_PIPA SYSVIPC POSIX_MQUEUE NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS CGROUPS CGROUP_DEVICE CGROUP_PIDS MEMCG VETH BRIDGE TUN SECCOMP SECCOMP_FILTER; do
+          for option in KSU KSU_SYSCALL_TABLE_HOOK MACH_XIAOMI_PIPA SYSVIPC POSIX_MQUEUE NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS CGROUPS CGROUP_DEVICE CGROUP_PIDS MEMCG VETH BRIDGE TUN SECCOMP SECCOMP_FILTER; do
             grep -qx "CONFIG_${option}=y" out/.config || { echo "Required option missing: CONFIG_${option}"; exit 1; }
           done
           make "${args[@]}" -j4 Image.gz dtbs modules 2>&1 | tee ../artifacts/build.log
@@ -76,7 +93,8 @@ jobs:
               'This upstream kernel intentionally embeds stock_defconfig in /proc/config.gz.\n'
               'lxc.config is the actual build config; embedded-stock.config is NOT the build config.\n'
               'Compile success does not establish boot compatibility or working LXC.\n'
-              'No root manager or SELinux changes are included. No flashing is performed.\n')
+              'KernelSU Next legacy is built in; the upstream stock-config reporting patch is preserved.\n'
+              'No global SELinux permissive change or flashing is performed.\n')
           print('Actual config SHA256:', hashlib.sha256(actual).hexdigest())
           PY
           cd ../artifacts
@@ -85,7 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pipa-pixelos-16.2-lxc-experimental-${{ github.run_number }}
+          name: pipa-pixelos-16.2-lxc-kernelsu-experimental-${{ github.run_number }}
           path: artifacts/
           retention-days: 14
           if-no-files-found: warn
