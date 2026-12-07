@@ -51,7 +51,7 @@ def main():
     updated_header = bytearray(header)
     struct.pack_into("<I", updated_header, 8, len(kernel))
     payload = (bytes(updated_header) + kernel + bytes(align(len(kernel)) - len(kernel))
-               + ramdisk)
+               + ramdisk + bytes(align(len(ramdisk)) - len(ramdisk)))
     if len(payload) > len(stock) - 1024 * 1024:
         raise ValueError("Boot payload leaves insufficient AVB footer space")
     new_header, new_kernel, new_ramdisk = parse(payload)
